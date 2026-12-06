@@ -10,6 +10,10 @@
   catch (e) { console.error('IVOIRENOVA : initialisation Firebase impossible', e); return; }
 
   const auth = firebase.auth(), db = firebase.firestore(), storage = firebase.storage();
+  // Persistance locale Firebase : la session survit à la fermeture du navigateur
+  // jusqu'à une déconnexion explicite de l'utilisateur.
+  const authPersistenceReady = auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)
+    .catch(err => { console.warn('Persistance locale Firebase indisponible, conservation du comportement SDK par défaut :', err); return null; });
   const ADMIN_EMAIL = 'ztv5525@gmail.com';
   const SERVER_TIME = () => firebase.firestore.FieldValue.serverTimestamp();
   const META_REF = db.collection('appMeta').doc('sync');
@@ -18,6 +22,7 @@
     ivoirenova_ads: 'ads', ivoirenova_informations: 'informations',
     ivoirenova_classes: 'classes', ivoirenova_reviews: 'reviews'
   };
+
   const listeners = [], pending = new Map(), latestSnapshots = new Map();
   let syncStartedFor = '', syncingRemote = false, cloudInitialized = false;
   const isAdmin = user => !!user && String(user.email || '').toLowerCase() === ADMIN_EMAIL;
@@ -376,9 +381,10 @@
 
   window.ivoFirebase = {
     auth, db, storage, ready: true, currentUser: () => auth.currentUser,
-    isAdmin: () => isAdmin(auth.currentUser), signIn: (email, password) => auth.signInWithEmailAndPassword(email, password),
+    isAdmin: () => isAdmin(auth.currentUser), signIn: async (email, password) => { await authPersistenceReady; return auth.signInWithEmailAndPassword(email, password); },
     signOut: () => auth.signOut(), queueStoreSync, syncStore, startRealtimeSync, migrateLocalData, uploadPdf, uploadDataUrl,
     signUp: async (email, password, profile = {}) => {
+      await authPersistenceReady;
       const cred = await auth.createUserWithEmailAndPassword(email, password);
       await cred.user.updateProfile({ displayName: [profile.nom, profile.prenom].filter(Boolean).join(' ') });
       await db.collection('users').doc(cred.user.uid).set({ uid: cred.user.uid, email: cred.user.email, ...profile, createdAt: SERVER_TIME() }, { merge: true });
