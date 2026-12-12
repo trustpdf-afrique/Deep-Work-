@@ -24,16 +24,12 @@
   };
 
   const listeners = [], pending = new Map(), latestSnapshots = new Map();
-  // Sérialise les écritures d'historique pour éviter qu'une ancienne sauvegarde
-  // ne termine après une sauvegarde plus récente du même compte.
-  const chatWriteQueues = new Map();
-  let syncStartedFor = '', syncingRemote = false, cloudInitialized = false, chatHydratedFor = '';
+  let syncStartedFor = '', syncingRemote = false, cloudInitialized = false;
   const isAdmin = user => !!user && String(user.email || '').toLowerCase() === ADMIN_EMAIL;
   const safeId = value => String(value || '').replace(/[\\/#?\[\]]/g, '_').slice(0, 140) || ('item_' + Date.now());
   const localSet = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.warn('Cache local indisponible', e); } };
   const localGet = key => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) { return null; } };
   const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
-  const currentKey = uid => 'ivoirenova_student_chats_' + uid;
   const safeUserRecord = user => { const copy = { ...(user || {}) }; ['password','motDePasse','motdepasse','passwordHash','hashedPassword','passHash','secret'].forEach(k => delete copy[k]); return copy; };
 
   function refreshForKey(key) {
@@ -96,6 +92,8 @@
   }
 
   async function syncStore(key, value) {
+    // Les conversations sont exclusivement locales : aucune lecture/écriture Firestore.
+    if (String(key || '').startsWith('ivoirenova_student_chats_') || key === 'ivoirenova_conversations') return;
     const user = auth.currentUser;
     if (!user || syncingRemote) return;
     if (publicMap[key]) {
@@ -140,20 +138,6 @@
       }
       return;
     }
-    const chatPrefix = 'ivoirenova_student_chats_';
-    if (key.startsWith(chatPrefix)) {
-      const uid = key.slice(chatPrefix.length);
-      if (uid !== user.uid) return;
-      // Refuser toute ligne explicitement attribuée à un autre compte.
-      // Ne jamais synchroniser une liste potentiellement incomplète avant la
-      // première lecture Firestore : elle pourrait effacer les anciennes discussions.
-      // Le premier snapshot fusionne le cache local et le cloud, puis lance la migration.
-      if (chatHydratedFor !== user.uid) return;
-      const ownRows = (Array.isArray(value) ? value : []).filter(row => row && (!row.ownerUid || row.ownerUid === user.uid))
-        .map(row => ({ ...row, ownerUid: user.uid, ownerEmail: String(user.email || '').toLowerCase() }));
-      await writePrivateRows(user.uid, 'conversations', ownRows);
-      return;
-    }
     const readPrefix = 'ivoirenova_notifications_read_';
     if (key === 'ivoirenova_notifications_read' || key.startsWith(readPrefix)) {
       const scopedUid = key === 'ivoirenova_notifications_read' ? user.uid : key.slice(readPrefix.length);
@@ -164,6 +148,7 @@
   }
 
   function queueStoreSync(key, value) {
+    if (String(key || '').startsWith('ivoirenova_student_chats_') || key === 'ivoirenova_conversations') return;
     if (!auth.currentUser || syncingRemote) return;
     clearTimeout(pending.get(key));
     // Une courte temporisation regroupe les changements rapides de l'administration.
@@ -189,36 +174,6 @@
       }
     }, 300);
     pending.set(key, timer);
-  }
-
-  async function writePrivateRowsNow(uid, collection, rows) {
-    const ref = db.collection('users').doc(uid).collection(collection);
-    const normalized = Array.isArray(rows) ? rows : [];
-    const user = auth.currentUser;
-    const desired = new Map(normalized.filter(x => x && x.id != null && (!x.ownerUid || x.ownerUid === uid))
-      .map(x => [safeId(x.id), { ...x, ownerUid: uid, ownerEmail: String(user?.email || '').toLowerCase() }]));
-    const snap = await ref.get(); let batch = db.batch(), ops = 0;
-    // Ne jamais effacer un document explicitement attribué à un autre UID,
-    // même s'il se trouve dans cette sous-collection à la suite d'une ancienne erreur.
-    for (const d of snap.docs) {
-      const existingOwner = d.data()?.ownerUid;
-      if (!desired.has(d.id) && (!existingOwner || existingOwner === uid)) {
-        batch.delete(d.ref); ops++;
-        if (ops >= 450) { await batch.commit(); batch = db.batch(); ops = 0; }
-      }
-    }
-    for (const [id, row] of desired) { batch.set(ref.doc(id), { ...row, ownerUid: uid, updatedAt: SERVER_TIME() }, { merge: true }); ops++; if (ops >= 450) { await batch.commit(); batch = db.batch(); ops = 0; } }
-    if (ops) await batch.commit();
-  }
-
-  function writePrivateRows(uid, collection, rows) {
-    const previous = chatWriteQueues.get(uid) || Promise.resolve();
-    const next = previous.catch(() => {}).then(() => writePrivateRowsNow(uid, collection, rows));
-    chatWriteQueues.set(uid, next);
-    next.finally(() => {
-      if (chatWriteQueues.get(uid) === next) chatWriteQueues.delete(uid);
-    }).catch(() => {});
-    return next;
   }
 
   function applySnapshot(collection, localKey, snapshot) {
@@ -247,7 +202,7 @@
     emit('ivoirenova:sync-error', { key: 'ivoirenova_classes', message: err.message || 'Lecture des classes impossible' });
   });
 
-  function stopListeners() { listeners.splice(0).forEach(fn => { try { fn(); } catch (_) {} }); syncStartedFor = ''; latestSnapshots.clear(); cloudInitialized = false; chatHydratedFor = ''; }
+  function stopListeners() { listeners.splice(0).forEach(fn => { try { fn(); } catch (_) {} }); syncStartedFor = ''; latestSnapshots.clear(); cloudInitialized = false; }
 
   function startRealtimeSync(user) {
     if (!user) { stopListeners(); return; }
@@ -305,49 +260,6 @@
         }
       }, err => console.warn('Profil élève non synchronisé', err)));
     }
-
-    const chatsRef = db.collection('users').doc(user.uid).collection('conversations');
-    listeners.push(chatsRef.onSnapshot(async snap => {
-      const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-        .filter(row => !row.ownerUid || row.ownerUid === user.uid);
-      const key = currentKey(user.uid), legacy = localGet(key);
-      // À la première lecture seulement, fusionner le cache local et le cloud.
-      // Cela évite qu'un cloud vide/incomplet efface l'historique local avant sa migration.
-      if (chatHydratedFor !== user.uid) {
-        chatHydratedFor = user.uid;
-        const localRows = Array.isArray(legacy) ? legacy : [];
-        const mergedById = new Map();
-        localRows.filter(x => x && x.id != null && (!x.ownerUid || x.ownerUid === user.uid)).forEach(x => mergedById.set(String(x.id), { ...x, ownerUid: user.uid, ownerEmail: String(user.email || '').toLowerCase() }));
-        // Pour un même identifiant, conserver la version la plus récente
-        // (un message envoyé juste avant la fin du chargement cloud ne doit pas être perdu).
-        rows.filter(x => x && x.id != null).forEach(x => {
-          const id = String(x.id), prior = mergedById.get(id);
-          const cloudTime = new Date(x.updatedAt || x.createdAt || 0).getTime() || 0;
-          const localTime = new Date(prior?.updatedAt || prior?.createdAt || 0).getTime() || 0;
-          if (!prior || cloudTime >= localTime) mergedById.set(id, { ...x, ownerUid: user.uid, ownerEmail: String(user.email || '').toLowerCase() });
-        });
-        const merged = Array.from(mergedById.values()).sort((a, b) =>
-          new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
-        syncingRemote = true; localSet(key, merged); syncingRemote = false;
-        const cloudById = new Map(rows.map(x => [String(x.id), x]));
-        const needsCloudWrite = merged.length !== rows.length || merged.some(row => {
-          const cloud = cloudById.get(String(row.id));
-          if (!cloud) return true;
-          return (new Date(row.updatedAt || row.createdAt || 0).getTime() || 0) >
-            (new Date(cloud.updatedAt || cloud.createdAt || 0).getTime() || 0);
-        });
-        if (needsCloudWrite) {
-          try { await writePrivateRows(user.uid, 'conversations', merged); }
-          catch (e) { console.warn('Fusion/migration de l’historique local impossible', e); }
-        }
-      } else {
-        // Après l'hydratation initiale, Firestore est la référence : les suppressions
-        // effectuées volontairement ne sont donc pas réintroduites par le cache local.
-        syncingRemote = true; localSet(key, rows.map(x => ({ ...x, ownerUid: user.uid, ownerEmail: String(user.email || '').toLowerCase() }))); syncingRemote = false;
-      }
-      try { if (typeof renderStudentConversationHistory === 'function') renderStudentConversationHistory(); } catch (_) {}
-      emit('ivoirenova:conversations-updated', { uid: user.uid });
-    }, err => console.warn('Historique privé non synchronisé', err)));
 
     const prefRef = db.collection('users').doc(user.uid).collection('preferences').doc('notifications');
     listeners.push(prefRef.onSnapshot(async doc => {
@@ -431,8 +343,6 @@
         report.migrated.push({ key, count: Array.isArray(prepared) ? prepared.length : 1 });
       } catch (e) { report.errors.push({ key, message: e.message || String(e) }); }
     }
-    const chats = localGet(currentKey(user.uid));
-    if (Array.isArray(chats)) { try { await writePrivateRows(user.uid, 'conversations', chats); report.migrated.push({ key: 'conversations', count: chats.length }); } catch (e) { report.errors.push({ key: 'conversations', message: e.message || String(e) }); } }
     if (!report.errors.length) {
       await META_REF.set({ initialized: true, initializedAt: SERVER_TIME(), initializedBy: user.uid, schemaVersion: 2 }, { merge: true });
       cloudInitialized = true;
