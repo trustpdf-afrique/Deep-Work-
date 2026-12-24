@@ -5870,12 +5870,13 @@ body.ivo-drawer-lock{overflow:hidden!important;}
   // Conserver la fonction native de l'espace élève. Le gestionnaire invité ci-dessous
   // ne doit jamais détourner l'ouverture des conversations d'un élève connecté.
   const nativeStudentOpen=window.openStudentConversation;
+  // Tout compte élève authentifié doit suivre le flux élève, sans exception
+  // basée sur une adresse e-mail particulière.
   const currentStudent=()=>{
-    let user=null;
-    try{user=window.ivoFirebase?.currentUser?.()||null}catch(_){}
-    if(!user&&typeof appState!=='undefined')user=appState?.currentUser||null;
-    const email=String(user?.email||'').toLowerCase();
-    return !!user && email!=='ztv5525@gmail.com';
+    let firebaseUser=null, localUser=null;
+    try{firebaseUser=window.ivoFirebase?.currentUser?.()||null}catch(_){}
+    try{if(typeof appState!=='undefined')localUser=appState?.currentUser||null}catch(_){}
+    return !!(firebaseUser?.uid || localUser?.id || localUser?.uid || localUser?.email);
   };
   const saveList=rows=>{if(typeof window.setStudentConversations==='function')window.setStudentConversations(rows);window.dispatchEvent(new CustomEvent('ivoirenova:conversations-updated'));try{window.renderStudentConversationHistory?.()}catch(_){}};
   const makeId=()=>'chat_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,10);
@@ -5919,60 +5920,50 @@ body.ivo-drawer-lock{overflow:hidden!important;}
     // stockage étudiant (et à son UID Firebase), pas au panneau de chat invité.
     // Recharger depuis Firestore à chaque ouverture, puis déléguer au rendu natif.
     if(currentStudent()){
-      let studentConversation=list().find(c=>c&&String(c.id)===wantedId);
-      // Le cache local peut être ancien ou incomplet : relire systématiquement
-      // le document et sa sous-collection avant d'afficher la conversation.
-      {
+      let studentConversation=list().find(c=>c&&String(c.id)===wantedId)||null;
+      const auth=window.ivoFirebase?.currentUser?.();
+      const db=window.ivoFirebase?.db;
+      // Recharger le document et ses messages pour le compte Firebase courant.
+      if(auth?.uid && db){
         try{
-          let remote=null;
-          const auth=window.ivoFirebase?.currentUser?.();
-          const db=window.ivoFirebase?.db;
-          if(auth?.uid && db){
-            const ref=db.collection('users').doc(auth.uid).collection('conversations').doc(wantedId);
-            const snap=await ref.get();
-            if(snap.exists){
-              const meta=snap.data()||{};
-              const messageSnap=await ref.collection('messages').get();
-              const messages=messageSnap.docs.map((d,i)=>({id:d.id,...(d.data()||{})}))
-                .sort((a,b)=>Number(a.index??a.order??0)-Number(b.index??b.order??0))
-                .map(m=>({id:m.id,role:(m.role==='user'||m.role==='human')?'user':'assistant',text:String(m.text??m.content??''),at:m.at?.toDate?m.at.toDate().toISOString():(m.at||m.createdAt||meta.updatedAt||new Date().toISOString())}));
-              remote={...meta,id:snap.id,messages,messageCount:messages.length};
-            }
-          }
-          // Compatibilité avec l'API cloud lorsqu'elle est fournie par une version
-          // ultérieure du module de synchronisation.
-          if(!remote && window.ivoConversationCloud?.list){
-            const remoteRows=await window.ivoConversationCloud.list();
-            remote=Array.isArray(remoteRows)?remoteRows.find(c=>c&&String(c.id)===wantedId):null;
-          }
-          if(remote){
-            const rows=list().slice();
-            const index=rows.findIndex(c=>c&&String(c.id)===wantedId);
-            if(index>=0){
-              const existing=rows[index];
-              const remoteMessages=Array.isArray(remote.messages)?remote.messages:[];
-              const remoteIsNewer=new Date(remote.updatedAt||0).getTime()>=new Date(existing.updatedAt||0).getTime();
-              rows[index]=remoteMessages.length>=((existing.messages||[]).length)||remoteIsNewer
-                ? {...existing,...remote,messages:remoteMessages} : existing;
-            }else rows.unshift(remote);
-            const setter=window.__ivoBaseSetStudentConversations||window.setStudentConversations;
-            if(typeof setter==='function')setter.call(window,rows,{skipCloud:true});
-            studentConversation=remote;
+          const ref=db.collection('users').doc(auth.uid).collection('conversations').doc(wantedId);
+          const snap=await ref.get();
+          if(snap.exists){
+            const meta=snap.data()||{};
+            const messageSnap=await ref.collection('messages').get();
+            const remoteMessages=messageSnap.docs.map(d=>({id:d.id,...(d.data()||{})}))
+              .sort((a,b)=>Number(a.index??a.order??0)-Number(b.index??b.order??0))
+              .map(m=>({id:m.id,role:(m.role==='user'||m.role==='human')?'user':'assistant',text:String(m.text??m.content??''),at:m.at?.toDate?m.at.toDate().toISOString():(m.at||m.createdAt||meta.updatedAt||new Date().toISOString())}));
+            const remote={...meta,id:snap.id,messages:remoteMessages,messageCount:remoteMessages.length};
+            const rows=list().slice(),index=rows.findIndex(c=>c&&String(c.id)===wantedId);
+            const local=index>=0?rows[index]:null;
+            // Ne jamais remplacer un historique local contenant des messages par
+            // un document cloud vide (cas d'une ancienne synchronisation incomplète).
+            const chosen=(remoteMessages.length || !Array.isArray(local?.messages) || !local.messages.length)
+              ? {...local,...remote,messages:remoteMessages}
+              : local;
+            if(index>=0)rows[index]=chosen;else rows.unshift(chosen);
+            if(typeof window.setStudentConversations==='function')window.setStudentConversations(rows);
+            studentConversation=chosen;
           }
         }catch(error){
-          console.error('Chargement de la conversation élève depuis Firebase impossible :',error);
-          window.showStudentToast?.('Impossible de récupérer cette conversation. Vérifiez votre connexion puis réessayez.',true);
+          console.error('Chargement Firebase de cette conversation impossible :',error);
+          window.showStudentToast?.('Impossible de charger cette conversation depuis Firebase. Vérifiez votre connexion et les règles Firestore.',true);
         }
       }
-      // Le rendu natif lit le cache local : le recharger après la lecture cloud.
       studentConversation=list().find(c=>c&&String(c.id)===wantedId)||studentConversation;
-      if(studentConversation&&typeof nativeStudentOpen==='function'){
-        activeConversationId=wantedId;
-        nativeStudentOpen.call(window,wantedId);
-      }else{
+      if(!studentConversation){
         console.warn('Conversation élève introuvable :',wantedId);
         window.showStudentToast?.('Cette conversation est introuvable dans votre historique.',true);
+        return;
       }
+      // IMPORTANT : le rendu d'un élève connecté est celui des missions/chat élève,
+      // et non le panneau blanc réservé au mode invité.
+      activeConversationId=wantedId;
+      window.toggleStudentDrawer?.(false);
+      if(typeof window.showMissionScreen==='function')window.showMissionScreen();
+      if(typeof window.renderMissionChat==='function')window.renderMissionChat();
+      else if(typeof window.renderStudentConversation==='function')window.renderStudentConversation();
       return;
     }
 

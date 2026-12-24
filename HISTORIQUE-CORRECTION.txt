@@ -1,0 +1,9 @@
+CORRECTION DE L'HISTORIQUE DES CONVERSATIONS
+
+Fichiers modifiés :
+- index.html : lors de l'ouverture d'une conversation élève, l'application relit maintenant le document Firestore et sa sous-collection messages avant le rendu. Elle récupère les messages même si une fiche locale existe déjà mais que son tableau messages est vide ou incomplet. Elle préserve un cache local plus récent/plus complet si le cloud renvoie une version moins complète.
+- conversation-sync.js : la lecture des messages est compatible avec les anciens documents utilisant le champ index et les documents utilisant order.
+
+IMPORTANT :
+Cette correction du code ne permet pas de confirmer à elle seule que les messages sont présents dans le projet Firebase de production. Après publication, tester avec un compte élève réel : créer une conversation, envoyer plusieurs messages, créer un nouveau chat, puis rouvrir la première conversation. Vérifier aussi la console du navigateur et les erreurs Firestore si le chargement échoue.
+Ne remplacez pas les règles Firestore par des règles publiques. Les règles actuelles du projet doivent rester limitées à l'utilisateur authentifié propriétaire.

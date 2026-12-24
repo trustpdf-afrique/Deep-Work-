@@ -127,13 +127,10 @@
       if (tombstones.has(doc.id)) continue;
       const data = doc.data() || {};
       if (data.syncState === 'writing') continue;
-      const messageSnap = await doc.ref.collection('messages').orderBy('order', 'asc').get();
-      rows.push({
-        ...data,
-        id: doc.id,
-        ownerUid,
-        messages: messageSnap.docs.map(messageDoc => ({ id: messageDoc.id, ...messageDoc.data() }))
-      });
+      const messageSnap = await doc.ref.collection('messages').get();
+      const messages = messageSnap.docs.map(messageDoc => ({ id: messageDoc.id, ...messageDoc.data() }))
+        .sort((a, b) => Number(a.order ?? a.index ?? 0) - Number(b.order ?? b.index ?? 0));
+      rows.push({ ...data, id: doc.id, ownerUid, messages });
     }
     return rows;
   }
