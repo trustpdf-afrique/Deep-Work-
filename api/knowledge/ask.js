@@ -1,5 +1,5 @@
 import {
-  answerWithGemini,
+  answerWithGroq,
   handleError,
   setCors
 } from '../_lib/gemini.js';
@@ -20,7 +20,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const answer = await answerWithGemini(req.body || {});
+    const answer = await answerWithGroq(req.body || {});
 
     return res.status(200).json({
       answer
