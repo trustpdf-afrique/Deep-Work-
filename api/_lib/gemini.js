@@ -1,4 +1,4 @@
-const MODEL = 'gemini-3.5-flash';
+const MODEL = 'openai/gpt-oss-120b';
 
 export function setCors(req, res) {
   const allowedOrigins = [
@@ -17,11 +17,11 @@ export function setCors(req, res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-export async function answerWithGemini(data = {}, options = {}) {
-  const apiKey = process.env.GEMINI_API_KEY;
+export async function answerWithGroq(data = {}, options = {}) {
+  const apiKey = process.env.GROQ_API_KEY;
 
   if (!apiKey) {
-    throw new Error('Clé Gemini absente sur le serveur.');
+    throw new Error('Clé Groq absente sur le serveur. Configurez GROQ_API_KEY.');
   }
 
   // Récupération des messages envoyés par KalanCI
@@ -189,23 +189,27 @@ Si elles ne permettent pas de répondre, précise-le.
     parts: [{ text: finalPrompt }]
   });
 
+  const groqMessages = [
+    { role: 'system', content: systemInstruction },
+    ...contents.map(item => ({
+      role: item.role === 'model' ? 'assistant' : 'user',
+      content: item.parts.map(part => part.text || '').join('\n')
+    }))
+  ];
+
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
+    'https://api.groq.com/openai/v1/chat/completions',
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
+        'Authorization': `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }]
-        },
-        contents,
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 2048
-        }
+        model: MODEL,
+        messages: groqMessages,
+        temperature: 0.7,
+        max_tokens: 2048
       })
     }
   );
@@ -213,21 +217,17 @@ Si elles ne permettent pas de répondre, précise-le.
   const result = await response.json();
 
   if (!response.ok) {
-    console.error('Erreur Gemini :', result);
-
+    console.error('Erreur Groq :', result);
     throw new Error(
       result.error?.message ||
-      'Impossible de contacter le service Gemini.'
+      'Impossible de contacter le service Groq.'
     );
   }
 
-  const answer = result.candidates?.[0]?.content?.parts
-    ?.map(part => part.text || '')
-    .join('')
-    .trim();
+  const answer = result.choices?.[0]?.message?.content?.trim();
 
   if (!answer) {
-    throw new Error('Gemini n’a pas fourni de réponse.');
+    throw new Error('Groq n’a pas fourni de réponse.');
   }
 
   return answer;
