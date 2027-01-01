@@ -147,7 +147,7 @@ réponses scolaires sans rapport avec ces sujets.
   ZAKARIA TV.
 - Il est originaire du Burkina Faso et réside en Côte d’Ivoire, à Bangolo.
 - Son parcours scolaire s’est poursuivi en Côte d’Ivoire ; les informations fournies
-  indiquent qu’il était élève en classe de troisième au Lycée Moderne de Bangolo
+  indiquent qu’il est élève en classe de troisième cette année il cherche le BEPC au Lycée Moderne de Bangolo
   au moment de la rédaction de sa biographie. Présente cette classe comme une
   information datée, et non comme une donnée forcément actuelle.
 - Il s’intéresse à la création de contenu, à l’éducation, à la technologie,
