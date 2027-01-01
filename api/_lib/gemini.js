@@ -1,4 +1,69 @@
-const MODEL = 'openai/gpt-oss-120b';
+import { createHash } from 'node:crypto';
+
+const MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+const SIMPLE_MODEL = process.env.GROQ_SIMPLE_MODEL || 'llama-3.1-8b-instant';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
+const cache = new Map();
+const CACHE_TTL = 6 * 60 * 60 * 1000;
+
+function simpleQuestion(q) {
+  return String(q || '').trim().length <= 180 && /^(bonjour|bonsoir|salut|coucou|cc|merci|ça va|comment ça va|qui est|que signifie|qu'est-ce que|quelle est la définition|définis|donne la définition|capitale de|combien font)\b/i.test(String(q || '').trim());
+}
+function transient(error) {
+  const status = Number(error?.status || 0);
+  return !status || [408, 409, 425, 429].includes(status) || status >= 500;
+}
+async function postJson(url, headers, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45000);
+  try {
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) { const e = new Error(data.error?.message || data.message || `Fournisseur indisponible (${response.status}).`); e.status = response.status; throw e; }
+    return data;
+  } finally { clearTimeout(timer); }
+}
+async function groq(messages, model) {
+  const key = process.env.GROQ_API_KEY;
+  if (!key) { const e = new Error('GROQ_API_KEY absente.'); e.status = 503; throw e; }
+  const d = await postJson('https://api.groq.com/openai/v1/chat/completions', { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, { model, messages, temperature: 0.7, max_tokens: 1600 });
+  return d.choices?.[0]?.message?.content?.trim() || '';
+}
+async function gemini(messages) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) { const e = new Error('GEMINI_API_KEY absente.'); e.status = 503; throw e; }
+  const system = messages.find(m => m.role === 'system')?.content || '';
+  const contents = messages.filter(m => m.role !== 'system').map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+  const d = await postJson(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(key)}`, { 'Content-Type': 'application/json' }, { systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: { temperature: 0.7, maxOutputTokens: 1600 } });
+  return d.candidates?.[0]?.content?.parts?.map(x => x.text || '').join('').trim() || '';
+}
+async function openrouter(messages) {
+  const key = process.env.OPENROUTER_API_KEY;
+  if (!key) { const e = new Error('OPENROUTER_API_KEY absente.'); e.status = 503; throw e; }
+  const d = await postJson('https://openrouter.ai/api/v1/chat/completions', { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, 'HTTP-Referer': 'https://ivoirenovaapp.vercel.app', 'X-Title': 'IVOIRENOVA' }, { model: OPENROUTER_MODEL, messages, temperature: 0.7, max_tokens: 1600 });
+  return d.choices?.[0]?.message?.content?.trim() || '';
+}
+async function answerFromProviders(messages, question, useCache) {
+  const key = createHash('sha256').update(JSON.stringify(messages)).digest('hex');
+  if (useCache) { const hit = cache.get(key); if (hit && Date.now() - hit.time < CACHE_TTL) return hit.answer; if (hit) cache.delete(key); }
+  const model = simpleQuestion(question) ? SIMPLE_MODEL : MODEL;
+  const providers = [['Groq', () => groq(messages, model)], ['Gemini', () => gemini(messages)], ['OpenRouter', () => openrouter(messages)]];
+  let last;
+  for (const [name, call] of providers) {
+    try {
+      const answer = await call();
+      if (!answer) throw new Error(`${name} n'a pas fourni de réponse.`);
+      if (useCache) { if (cache.size >= 300) cache.delete(cache.keys().next().value); cache.set(key, { answer, time: Date.now() }); }
+      return answer;
+    } catch (e) {
+      last = e; console.error(`[IVOIRENOVA] ${name} indisponible :`, e.message);
+      if (!transient(e)) throw e;
+    }
+  }
+  const e = new Error('Les services IA sont momentanément indisponibles. Réessayez dans quelques instants.'); e.status = 503; e.code = 'AI_PROVIDERS_UNAVAILABLE'; e.cause = last; throw e;
+}
+
 
 export function setCors(req, res) {
   const allowedOrigins = [
@@ -18,12 +83,6 @@ export function setCors(req, res) {
 }
 
 export async function answerWithGroq(data = {}, options = {}) {
-  const apiKey = process.env.GROQ_API_KEY;
-
-  if (!apiKey) {
-    throw new Error('Clé Groq absente sur le serveur. Configurez GROQ_API_KEY.');
-  }
-
   // Récupération des messages envoyés par KalanCI
   const messages = Array.isArray(data.messages)
     ? data.messages
@@ -176,104 +235,21 @@ RÈGLES DE FIABILITÉ ET DE CONFIDENTIALITÉ BIOGRAPHIQUES
   à une date antérieure.
 `;
 
-  // Conservation de l'historique de conversation
-  const contents = [];
-
-  for (const item of messages.slice(-12)) {
-    const role = item.role === 'assistant' || item.role === 'model'
-      ? 'model'
-      : 'user';
-
-    const messageText = item.text || item.content || item.message;
-
-    if (
-      typeof messageText === 'string' &&
-      messageText.trim()
-    ) {
-      contents.push({
-        role,
-        parts: [{ text: messageText }]
-      });
-    }
-  }
-
-  // Évite de répéter la dernière question
-  if (lastUserIndex >= 0) {
-    contents.splice(
-      contents.length - 1,
-      1
-    );
-  }
-
-  let finalPrompt = question;
-
-  if (courseContext) {
-    finalPrompt = `
-Voici les informations de cours fournies :
-
-${courseContext}
-
-Question de l'élève :
-${question}
-
-Utilise prioritairement ces informations pour répondre.
-Si elles ne permettent pas de répondre, précise-le.
-`;
-  }
-
-  contents.push({
-    role: 'user',
-    parts: [{ text: finalPrompt }]
-  });
-
-  const groqMessages = [
-    { role: 'system', content: systemInstruction },
-    ...contents.map(item => ({
-      role: item.role === 'model' ? 'assistant' : 'user',
-      content: item.parts.map(part => part.text || '').join('\n')
-    }))
-  ];
-
-  const response = await fetch(
-    'https://api.groq.com/openai/v1/chat/completions',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: MODEL,
-        messages: groqMessages,
-        temperature: 0.7,
-        max_tokens: 2048
-      })
-    }
-  );
-
-  const result = await response.json();
-
-  if (!response.ok) {
-    console.error('Erreur Groq :', result);
-    throw new Error(
-      result.error?.message ||
-      'Impossible de contacter le service Groq.'
-    );
-  }
-
-  const answer = result.choices?.[0]?.message?.content?.trim();
-
-  if (!answer) {
-    throw new Error('Groq n’a pas fourni de réponse.');
-  }
-
-  return answer;
+  // Mémoire de conversation optimisée : derniers échanges utiles, avec limites de taille.
+  const history = messages.slice(-8).map(item => ({
+    role: item.role === 'assistant' || item.role === 'model' ? 'assistant' : 'user',
+    content: String(item.text || item.content || item.message || '').trim().slice(0, 3500)
+  })).filter(item => item.content);
+  if (history.length && history[history.length - 1].role === 'user' && history[history.length - 1].content === String(question).trim()) history.pop();
+  let finalPrompt = String(question).trim().slice(0, 6000);
+  if (courseContext) finalPrompt = `Voici les informations de cours fournies :\n${String(courseContext).slice(0, 9000)}\n\nQuestion de l'élève :\n${finalPrompt}\n\nUtilise prioritairement ces informations. Si elles ne suffisent pas, précise-le.`;
+  const providerMessages = [{ role: 'system', content: systemInstruction }, ...history, { role: 'user', content: finalPrompt }];
+  const useCache = history.length === 0 && !courseContext && simpleQuestion(question);
+  return await answerFromProviders(providerMessages, question, useCache);
 }
 
 export function handleError(error, res) {
   console.error('Erreur KalanCI :', error.message);
 
-  return res.status(500).json({
-    error: error.message || 'Une erreur est survenue.'
-  });
+  return res.status(error.status || 500).json({ error: error.message || 'Une erreur est survenue.', code: error.code || undefined, quota: error.quota || undefined });
 }
