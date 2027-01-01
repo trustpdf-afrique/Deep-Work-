@@ -5,7 +5,8 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
 const TZ = 'Africa/Abidjan';
 const GUEST_LIMIT = 10;
-const FREE_DAILY_LIMIT = 30;
+const FREE_DAILY_LIMIT = 20;
+const PRO_DAILY_LIMIT = 70;
 let services;
 
 function getServices() {
@@ -173,11 +174,14 @@ async function reserve(req, res) {
     const verifiedEmails = [decoded?.email, profile.email].map(value => String(value || '').trim()).filter(Boolean);
     plan = await findActiveSubscription(db, uid, verifiedEmails, today);
     if (plan) {
-      return { kind: 'pro', limit: null, used: null, remaining: null, day: today, plan: normalizedBillingPeriod(plan), release: async () => {} };
+      kind = 'pro';
+      limit = PRO_DAILY_LIMIT;
+      usageId = `pro_${uid}_${today}`;
+    } else {
+      kind = 'free';
+      limit = FREE_DAILY_LIMIT;
+      usageId = `user_${uid}_${today}`;
     }
-    kind = 'free';
-    limit = FREE_DAILY_LIMIT;
-    usageId = `user_${uid}_${today}`;
   } else {
     usageId = `guest_${guestIdentity(req, res, secret)}`;
   }
@@ -190,9 +194,11 @@ async function reserve(req, res) {
     if (current >= limit) {
       const error = new Error(kind === 'guest'
         ? 'Vous avez utilisé vos 10 questions gratuites. Inscrivez-vous ou connectez-vous pour continuer.'
-        : 'Vous avez atteint vos 30 questions gratuites aujourd’hui. Revenez demain ou activez KalanCI PRO.');
+        : kind === 'pro'
+          ? 'Vous avez atteint vos 70 questions PRO aujourd’hui. Revenez demain.'
+          : 'Vous avez atteint vos 20 questions gratuites aujourd’hui. Revenez demain ou activez KalanCI PRO.');
       error.status = 429;
-      error.code = kind === 'guest' ? 'GUEST_LIMIT_REACHED' : 'DAILY_LIMIT_REACHED';
+      error.code = kind === 'guest' ? 'GUEST_LIMIT_REACHED' : kind === 'pro' ? 'PRO_DAILY_LIMIT_REACHED' : 'DAILY_LIMIT_REACHED';
       error.quota = { kind, used: current, limit, remaining: 0, day: today };
       throw error;
     }
@@ -202,7 +208,7 @@ async function reserve(req, res) {
 
   let released = false;
   return {
-    kind, limit, used, remaining: Math.max(0, limit - used), day: today, plan: null,
+    kind, limit, used, remaining: Math.max(0, limit - used), day: today, plan: kind === 'pro' ? normalizedBillingPeriod(plan) : null,
     release: async () => {
       if (released) return;
       released = true;
