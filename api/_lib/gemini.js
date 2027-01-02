@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 const MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
-const SIMPLE_MODEL = process.env.GROQ_SIMPLE_MODEL || 'llama-3.1-8b-instant';
+const SIMPLE_MODEL = process.env.GROQ_SIMPLE_MODEL || 'openai/gpt-oss-20b';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'openai/gpt-oss-120b';
 const cache = new Map();
